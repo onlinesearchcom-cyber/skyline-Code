@@ -43,6 +43,8 @@ const editFile = async (user, value = "edited") => {
   return editor;
 };
 
+const renderExplorer = () => render(<App initialView="explorer" />);
+
 const requestAppClose = async () => {
   let request;
   act(() => {
@@ -117,11 +119,27 @@ beforeEach(() => {
     openRecentWorkspace: vi.fn(),
     searchWorkspace: vi.fn().mockResolvedValue([]),
     createEntry: vi.fn(),
-    gitStatus: vi.fn(),
-    gitStage: vi.fn(),
-    gitUnstage: vi.fn(),
-    gitCommit: vi.fn(),
-    gitDiff: vi.fn(),
+    gitStatus: vi.fn().mockResolvedValue({ branch: "main", files: [] }),
+    gitStage: vi.fn().mockResolvedValue({ branch: "main", files: [] }),
+    gitUnstage: vi.fn().mockResolvedValue({ branch: "main", files: [] }),
+    gitCommit: vi.fn().mockResolvedValue({ branch: "main", files: [] }),
+    gitDiff: vi.fn().mockResolvedValue(""),
+    gitBranches: vi.fn().mockResolvedValue([{ name: "main", current: true, upstream: "" }]),
+    gitCreateBranch: vi.fn().mockResolvedValue({
+      status: { branch: "main", files: [] },
+      branches: [{ name: "main", current: true, upstream: "" }],
+    }),
+    gitCheckoutBranch: vi.fn().mockResolvedValue({
+      status: { branch: "main", files: [] },
+      branches: [{ name: "main", current: true, upstream: "" }],
+    }),
+    gitHistory: vi.fn().mockResolvedValue([]),
+    gitShowCommit: vi.fn().mockResolvedValue(""),
+    gitRevertCommit: vi.fn().mockResolvedValue({ branch: "main", files: [] }),
+    gitHunks: vi.fn().mockResolvedValue({ diff: "", hunks: [] }),
+    gitApplyHunk: vi.fn().mockResolvedValue({ branch: "main", files: [] }),
+    gitDiscardFile: vi.fn().mockResolvedValue({ branch: "main", files: [] }),
+    gitResolveConflict: vi.fn().mockResolvedValue({ branch: "main", files: [] }),
     runFile: vi.fn().mockResolvedValue({ running: true }),
     stopRun: vi.fn(),
     onRunOutput: vi.fn((callback) => {
@@ -145,10 +163,21 @@ afterEach(() => {
   cleanup();
 });
 
+describe("startup", () => {
+  it("opens the agent view, restores the workspace, and loads the local model", async () => {
+    render(<App />);
+
+    expect(await screen.findByRole("option", { name: "llama3.2:latest" })).toBeInTheDocument();
+    expect(screen.getByTitle("Local AI agent")).toHaveClass("active");
+    expect(skyline.restoreWorkspace).toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Message local agent" })).toBeEnabled();
+  });
+});
+
 describe("unsaved editor changes", () => {
   it("keeps a dirty tab open when closing is cancelled", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderExplorer();
     const editor = await editFile(user);
 
     await user.click(screen.getByRole("button", { name: "Close app.js" }));
@@ -161,7 +190,7 @@ describe("unsaved editor changes", () => {
 
   it("discards edits only after explicit confirmation", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderExplorer();
     await editFile(user);
 
     await user.click(screen.getByRole("button", { name: "Close app.js" }));
@@ -173,7 +202,7 @@ describe("unsaved editor changes", () => {
 
   it("saves the captured content before closing the tab", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderExplorer();
     await editFile(user, "saved text");
 
     await user.click(screen.getByRole("button", { name: "Close app.js" }));
@@ -190,7 +219,7 @@ describe("unsaved editor changes", () => {
   it("does not close a tab or open a folder if saving fails", async () => {
     const user = userEvent.setup();
     skyline.saveFile.mockRejectedValue(new Error("disk is read-only"));
-    render(<App />);
+    renderExplorer();
     await editFile(user, "unsaved");
 
     await user.click(screen.getByRole("button", { name: "Open another folder" }));
@@ -203,7 +232,7 @@ describe("unsaved editor changes", () => {
 
   it("blocks application close until the user chooses how to handle edits", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderExplorer();
     await editFile(user, "close safely");
 
     const firstClose = await requestAppClose();
@@ -221,7 +250,7 @@ describe("unsaved editor changes", () => {
 
   it("reloads clean open tabs when the workspace watcher reports a disk change", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderExplorer();
     await openFile(user);
     skyline.readFile.mockResolvedValue({
       content: "changed externally",
@@ -239,7 +268,7 @@ describe("unsaved editor changes", () => {
 
   it("warns before replacing a dirty tab with external changes", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderExplorer();
     await editFile(user, "my edits");
     skyline.readFile.mockResolvedValue({
       content: "changed externally",
@@ -274,7 +303,7 @@ describe("unsaved editor changes", () => {
       ...extension,
       installedAt: "2026-11-15T00:00:00.000Z",
     }]);
-    render(<App />);
+    renderExplorer();
 
     await user.click(screen.getByRole("button", { name: "Extensions" }));
     await user.type(screen.getByRole("textbox", { name: "Search extensions" }), "formatter");
@@ -303,7 +332,7 @@ describe("unsaved editor changes", () => {
     skyline.listExtensions.mockResolvedValue([extension]);
     skyline.uninstallExtension.mockResolvedValue([]);
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    render(<App />);
+    renderExplorer();
 
     await user.click(screen.getByRole("button", { name: "Extensions" }));
     await user.click(await screen.findByRole("button", { name: "Uninstall package" }));
@@ -327,7 +356,7 @@ describe("unsaved editor changes", () => {
     skyline.listExtensions.mockResolvedValue([extension]);
     skyline.activateExtension.mockResolvedValue([{ ...extension, enabled: true }]);
     vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<App />);
+    renderExplorer();
 
     await user.click(screen.getByRole("button", { name: "Extensions" }));
     await user.click(await screen.findByRole("button", { name: "Trust and enable" }));
@@ -340,7 +369,7 @@ describe("unsaved editor changes", () => {
 
   it("adds registered extension commands to the command palette", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderExplorer();
     await waitFor(() => expect(extensionRuntimeEvent).toBeTypeOf("function"));
     act(() => {
       extensionRuntimeEvent({
@@ -358,7 +387,7 @@ describe("unsaved editor changes", () => {
 
   it("sends a prompt to an available local model with workspace context", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderExplorer();
 
     await user.click(screen.getByRole("button", { name: "Local AI agent" }));
     await screen.findByRole("option", { name: "llama3.2:latest" });
@@ -405,7 +434,7 @@ describe("unsaved editor changes", () => {
         text: "The approved edit is in place.",
         pendingEdit: null,
       });
-    render(<App />);
+    renderExplorer();
 
     await user.click(screen.getByRole("button", { name: "Local AI agent" }));
     await user.type(screen.getByRole("textbox", { name: "Message local agent" }), "Update the file");
@@ -453,7 +482,7 @@ describe("unsaved editor changes", () => {
         text: "The helper is ready.",
         pendingEdit: null,
       });
-    render(<App />);
+    renderExplorer();
 
     await user.click(screen.getByRole("button", { name: "Local AI agent" }));
     await user.type(screen.getByRole("textbox", { name: "Message local agent" }), "Create a helper file");
@@ -475,7 +504,7 @@ describe("unsaved editor changes", () => {
 describe("running the active file", () => {
   it("runs a JavaScript file and shows output and the exit status", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderExplorer();
     await openFile(user);
 
     await user.click(screen.getByRole("button", { name: "Run current file" }));
@@ -493,7 +522,7 @@ describe("running the active file", () => {
 
   it("saves unsaved changes before running the file", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderExplorer();
     await editFile(user, "console.log('saved first')");
 
     await user.click(screen.getByRole("button", { name: "Run current file" }));
@@ -509,7 +538,7 @@ describe("running the active file", () => {
 describe("Skyline Code update entry", () => {
   it("opens the local agent with scoped guidance and sends the requested improvement", async () => {
     const user = userEvent.setup();
-    render(<App />);
+    renderExplorer();
 
     await user.click(screen.getByRole("button", { name: "Update Skyline Code" }));
     expect(await screen.findByText("Update Skyline Code with AI")).toBeInTheDocument();
@@ -527,5 +556,101 @@ describe("Skyline Code update entry", () => {
         expect.objectContaining({ role: "user", content: expect.stringContaining("Add a project test runner") }),
       ]),
     );
+  });
+});
+
+describe("Source Control workflows", () => {
+  it("creates and checks out a branch from the Branches view", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    skyline.gitBranches.mockResolvedValue([
+      { name: "main", current: true, upstream: "" },
+      { name: "feature/ui", current: false, upstream: "" },
+    ]);
+    skyline.gitCreateBranch.mockResolvedValue({
+      status: { branch: "feature/new", files: [] },
+      branches: [{ name: "feature/new", current: true, upstream: "" }],
+    });
+    renderExplorer();
+
+    await user.click(screen.getByTitle("Source control"));
+    await user.click(screen.getByRole("tab", { name: /Branches/ }));
+    expect(await screen.findByText("feature/ui")).toBeInTheDocument();
+
+    await user.type(screen.getByRole("textbox", { name: "New branch name" }), "feature/new");
+    await user.click(screen.getByTitle("Create and switch to branch"));
+    await waitFor(() => expect(skyline.gitCreateBranch).toHaveBeenCalledWith("feature/new"));
+    expect(await screen.findByText("feature/new", { selector: ".git-branch-name" })).toBeInTheDocument();
+  });
+
+  it("shows commit details and requires confirmation before reverting a commit", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const commit = {
+      hash: "a".repeat(40),
+      shortHash: "abcdef0",
+      subject: "Fix sample bug",
+      author: "Skyline Test",
+      date: "2026-01-02T03:04:05Z",
+    };
+    skyline.gitHistory.mockResolvedValue([commit]);
+    skyline.gitShowCommit.mockResolvedValue("commit patch contents");
+    renderExplorer();
+
+    await user.click(screen.getByTitle("Source control"));
+    await user.click(screen.getByRole("tab", { name: /History/ }));
+    await user.click(await screen.findByTitle("Show commit diff"));
+    expect(await screen.findByText("commit patch contents")).toBeInTheDocument();
+
+    await user.click(screen.getByTitle("Revert abcdef0"));
+    await waitFor(() => expect(skyline.gitRevertCommit).toHaveBeenCalledWith(commit.hash));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("Create a new commit that reverts"));
+  });
+
+  it("stages an individual diff hunk", async () => {
+    const user = userEvent.setup();
+    const hunk = {
+      index: 0,
+      header: "@@ -1 +1 @@",
+      text: "@@ -1 +1 @@\n-old line\n+new line",
+      signature: "a".repeat(64),
+    };
+    skyline.gitStatus.mockResolvedValue({
+      branch: "main",
+      files: [{ path: "sample.txt", state: " M", staged: false, unstaged: true, untracked: false, conflicted: false }],
+    });
+    skyline.gitHunks.mockResolvedValue({
+      diff: "diff --git a/sample.txt b/sample.txt",
+      hunks: [hunk],
+    });
+    renderExplorer();
+
+    await user.click(screen.getByTitle("Source control"));
+    await user.click(await screen.findByTitle("Show working tree diff"));
+    await user.click(await screen.findByRole("button", { name: "Stage hunk" }));
+
+    expect(skyline.gitApplyHunk).toHaveBeenCalledWith(
+      "sample.txt",
+      false,
+      0,
+      hunk.signature,
+      "stage",
+    );
+  });
+
+  it("offers merge conflict resolution controls and protects choosing a side with confirmation", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    skyline.gitStatus.mockResolvedValue({
+      branch: "main",
+      files: [{ path: "conflicted.txt", state: "UU", staged: true, unstaged: true, conflicted: true }],
+    });
+    renderExplorer();
+
+    await user.click(screen.getByTitle("Source control"));
+    expect(await screen.findByText("Conflict: conflicted.txt")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Use theirs" }));
+    await waitFor(() => expect(skyline.gitResolveConflict).toHaveBeenCalledWith("conflicted.txt", "theirs"));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("Replace conflicted.txt with the theirs version"));
   });
 });

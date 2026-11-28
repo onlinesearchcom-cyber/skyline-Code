@@ -22,7 +22,9 @@ Installer is unsigned, so Windows SmartScreen may show a warning. Local AI Agent
 - Files create karna, tabs mein open/edit karna aur `Ctrl+S` se save karna
 - Monaco syntax highlighting, minimap, multiple tabs aur local editor workers
 - Workspace text search (line numbers ke saath), integrated shell terminal
-- Git status, files stage/unstage, diff dekhna aur commit karna
+- Git branches create/switch karna, paginated commit history/diff dekhna aur commit revert karna
+- Git changes stage/unstage karna, selected diff hunks stage/unstage/discard karna aur file changes discard karna (confirmation ke saath)
+- Merge conflicts mein file editor mein kholna, ours/theirs select karna ya manually edit karke resolved mark karna
 - Monaco diagnostics/problems panel aur saved editor preferences
 - Editor se current JavaScript (`.js`, `.cjs`, `.mjs`) ya Python (`.py`) file run karna, output dekhna aur process stop karna
 - `Ctrl+K` command palette, `Ctrl+Shift+F` search, `Ctrl+\`` terminal
@@ -86,7 +88,7 @@ Maqsad ek reliable, extensible VS Code-style editor banana hai. Feature parity e
 ### Phase 5 — Roz ke development workflows
 
 - [x] Editor se current JavaScript/Python file run karna aur output/exit status dekhna
-- Maujooda Git support ko branches, history, hunk staging, discard/revert aur conflict resolution tak badhana
+- [x] Git branches, commit history/revert, hunk-level stage/unstage/discard, file discard aur merge-conflict resolution
 - Multiple terminal sessions, terminal tabs aur shell selection
 - Tasks/build commands, Problems panel se diagnostics par jump, test discovery/run results
 - Search ko include/exclude filters aur replace-in-files ke saath behtar banana
@@ -111,4 +113,4 @@ Maqsad ek reliable, extensible VS Code-style editor banana hai. Feature parity e
 
 ### Pehla implementation target
 
-Phase 1 ke core flows tests ke saath implement hain. Phase 2 mein Open VSX discovery, package management aur limited trusted Skyline web-extension runtime implement hain; VS Code extension compatibility, workspace trust, updates aur broader API abhi pending hain. Phase 5 mein JavaScript/Python file execution ka pehla slice available hai; Node.js ya Python runtime system PATH par hona chahiye. Har phase ke features tabhi complete maane jayenge jab unke workflows verify hon—sirf UI controls dikhna completion nahi hai.
+Phase 1 ke core flows tests ke saath implement hain. Phase 2 mein Open VSX discovery, package management aur limited trusted Skyline web-extension runtime implement hain; VS Code extension compatibility, workspace trust, updates aur broader API abhi pending hain. Phase 5 mein JavaScript/Python file execution ka pehla slice aur Git branch/history/hunk/discard/revert/conflict workflows available hain; Node.js ya Python runtime system PATH par hona chahiye. Har phase ke features tabhi complete maane jayenge jab unke workflows verify hon—sirf UI controls dikhna completion nahi hai.

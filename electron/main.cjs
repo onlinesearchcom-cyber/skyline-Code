@@ -1,4 +1,5 @@
 const { app, BrowserWindow, dialog, ipcMain } = require("electron");
+const { autoUpdater } = require("electron-updater");
 const { spawn } = require("node:child_process");
 const { execFile } = require("node:child_process");
 const { watch } = require("node:fs");
@@ -31,8 +32,10 @@ const {
   getOllamaModels,
   normalizeAgentMessages,
   parseAgentToolCall,
+  resolveAgentProposal,
 } = require("./ai-agent.cjs");
 const { getRunnableFileCommand } = require("./run-file.cjs");
+const { createGitService } = require("./git.cjs");
 
 const execFileAsync = promisify(execFile);
 let workspaceRoot = null;
@@ -462,7 +465,7 @@ const walkFiles = async (directory, callback, state) => {
 
 const runGit = async (args, options = {}) => {
   try {
-    return await execFileAsync("git", args, {
+    return await execFileAsync("git", ["--literal-pathspecs", ...args], {
       cwd: getWorkspaceRoot(),
       windowsHide: true,
       maxBuffer: 2 * 1024 * 1024,
@@ -476,21 +479,56 @@ const runGit = async (args, options = {}) => {
   }
 };
 
-const getGitStatus = async () => {
-  const { stdout } = await runGit(["status", "--porcelain=v1", "--branch"]);
-  const lines = stdout.split(/\r?\n/).filter(Boolean);
-  const branch = lines.find((line) => line.startsWith("## "))?.slice(3) ?? "No branch";
-  const files = lines
-    .filter((line) => !line.startsWith("## "))
-    .map((line) => {
-      const state = line.slice(0, 2);
-      return {
-        path: line.slice(3).replace(/^"(.*)"$/, "$1"),
-        state,
-        staged: state[0] !== " " && state[0] !== "?",
-      };
+const runGitInput = (args, input) => new Promise((resolve, reject) => {
+  const child = spawn("git", ["--literal-pathspecs", ...args], {
+    cwd: getWorkspaceRoot(),
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const output = { stdout: [], stderr: [] };
+  let outputBytes = 0;
+  let settled = false;
+  const fail = (error) => {
+    if (settled) return;
+    settled = true;
+    child.kill();
+    reject(error);
+  };
+  for (const stream of ["stdout", "stderr"]) {
+    child[stream].on("data", (chunk) => {
+      outputBytes += chunk.length;
+      if (outputBytes > 2 * 1024 * 1024) {
+        fail(new Error("Git output exceeded the 2 MB limit."));
+        return;
+      }
+      output[stream].push(chunk);
     });
-  return { branch, files };
+  }
+  child.on("error", fail);
+  child.on("close", (code) => {
+    if (settled) return;
+    settled = true;
+    const stdout = Buffer.concat(output.stdout).toString("utf8");
+    const stderr = Buffer.concat(output.stderr).toString("utf8").trim();
+    if (code !== 0) {
+      reject(new Error(stderr || `Git exited with code ${code}.`));
+      return;
+    }
+    resolve({ stdout, stderr });
+  });
+  child.stdin.on("error", fail);
+  child.stdin.end(input);
+});
+
+const getGitService = () => createGitService({
+  runGit,
+  runGitInput,
+  resolvePath: resolveInsideWorkspace,
+  toGitPath: (absolutePath) => path.relative(getWorkspaceRoot(), absolutePath).split(path.sep).join("/"),
+});
+
+const assertGitRequest = (event) => {
+  if (event.sender !== mainWindow?.webContents) throw new Error("Invalid Git request.");
 };
 
 const createWindow = () => {
@@ -983,13 +1021,16 @@ ipcMain.handle("agent:chat", async (event, model, inputMessages) => {
             content: JSON.stringify({ error: "Approve one file change at a time." }),
           });
         } else {
-          pendingEdit = parsed.name === "propose_new_file"
-            ? await createAgentNewFileProposal(parsed)
-            : await createAgentEditProposal(parsed);
+          const result = await resolveAgentProposal(() =>
+            parsed.name === "propose_new_file"
+              ? createAgentNewFileProposal(parsed)
+              : createAgentEditProposal(parsed),
+          );
+          pendingEdit = result.pendingEdit;
           messages.push({
             role: "tool",
             tool_name: parsed.name,
-            content: JSON.stringify({ status: "waiting for user approval" }),
+            content: JSON.stringify(result.toolResult),
           });
         }
       } else {
@@ -1048,36 +1089,90 @@ ipcMain.handle("agent:apply-edit", async (event, relativePath, content, expected
   };
 });
 
-ipcMain.handle("git:status", async () => getGitStatus());
-
-ipcMain.handle("git:stage", async (_event, relativePath) => {
-  const filePath = await resolveInsideWorkspace(relativePath);
-  await runGit(["add", "--", path.relative(getWorkspaceRoot(), filePath)]);
-  return getGitStatus();
+ipcMain.handle("git:status", async (event) => {
+  assertGitRequest(event);
+  return getGitService().status();
 });
 
-ipcMain.handle("git:unstage", async (_event, relativePath) => {
+ipcMain.handle("git:stage", async (event, relativePath) => {
+  assertGitRequest(event);
   const filePath = await resolveInsideWorkspace(relativePath);
-  await runGit(["reset", "--", path.relative(getWorkspaceRoot(), filePath)]);
-  return getGitStatus();
+  const gitPath = path.relative(getWorkspaceRoot(), filePath).split(path.sep).join("/");
+  await runGit(["add", "--", gitPath]);
+  return getGitService().status();
 });
 
-ipcMain.handle("git:commit", async (_event, message) => {
+ipcMain.handle("git:unstage", async (event, relativePath) => {
+  assertGitRequest(event);
+  const filePath = await resolveInsideWorkspace(relativePath);
+  const gitPath = path.relative(getWorkspaceRoot(), filePath).split(path.sep).join("/");
+  await runGit(["reset", "--", gitPath]);
+  return getGitService().status();
+});
+
+ipcMain.handle("git:commit", async (event, message) => {
+  assertGitRequest(event);
   const commitMessage = typeof message === "string" ? message.trim() : "";
   if (!commitMessage || commitMessage.length > 500) {
     throw new Error("Enter a commit message up to 500 characters.");
   }
   await runGit(["commit", "-m", commitMessage]);
-  return getGitStatus();
+  return getGitService().status();
 });
 
-ipcMain.handle("git:diff", async (_event, relativePath, staged) => {
-  const filePath = await resolveInsideWorkspace(relativePath);
-  const args = ["diff", "--no-ext-diff"];
-  if (staged) args.push("--cached");
-  args.push("--", path.relative(getWorkspaceRoot(), filePath));
-  const { stdout } = await runGit(args);
-  return stdout;
+ipcMain.handle("git:diff", async (event, relativePath, staged) => {
+  assertGitRequest(event);
+  return getGitService().diff(relativePath, staged === true);
+});
+
+ipcMain.handle("git:branches", async (event) => {
+  assertGitRequest(event);
+  return getGitService().branches();
+});
+
+ipcMain.handle("git:branch-create", async (event, name) => {
+  assertGitRequest(event);
+  return getGitService().createBranch(name);
+});
+
+ipcMain.handle("git:branch-checkout", async (event, name) => {
+  assertGitRequest(event);
+  return getGitService().checkoutBranch(name);
+});
+
+ipcMain.handle("git:history", async (event, skip) => {
+  assertGitRequest(event);
+  return getGitService().history(skip);
+});
+
+ipcMain.handle("git:show-commit", async (event, hash) => {
+  assertGitRequest(event);
+  return getGitService().showCommit(hash);
+});
+
+ipcMain.handle("git:revert-commit", async (event, hash) => {
+  assertGitRequest(event);
+  return getGitService().revertCommit(hash);
+});
+
+ipcMain.handle("git:hunks", async (event, relativePath, staged) => {
+  assertGitRequest(event);
+  return getGitService().getHunks(relativePath, staged === true);
+});
+
+ipcMain.handle("git:apply-hunk", async (event, relativePath, staged, index, signature, action) => {
+  assertGitRequest(event);
+  return getGitService().applyHunk(relativePath, staged === true, index, signature, action);
+});
+
+ipcMain.handle("git:discard-file", async (event, relativePath) => {
+  assertGitRequest(event);
+  return getGitService().discardFile(relativePath);
+});
+
+ipcMain.handle("git:resolve-conflict", async (event, relativePath, strategy) => {
+  assertGitRequest(event);
+  return getGitService().resolveConflict(relativePath, strategy);
 });
 
 ipcMain.handle("file:run", async (event, relativePath) => {
@@ -1177,8 +1272,111 @@ ipcMain.on("terminal:stop", (event) => {
   if (event.sender === terminalSender) stopTerminal();
 });
 
-app.whenReady().then(() => {
+const sendUpdateEvent = (type, data = {}) => {
+  mainWindow?.webContents.send("app:update-event", { type, ...data });
+};
+
+let ollamaProcess = null;
+
+const isOllamaAvailable = async () => {
+  try {
+    const response = await fetch("http://127.0.0.1:11434/api/tags", {
+      signal: AbortSignal.timeout(1500),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+};
+
+const startOllamaAutomatically = async () => {
+  if (await isOllamaAvailable()) return true;
+
+  const executable = process.platform === "win32"
+    ? path.join(process.env.LOCALAPPDATA || app.getPath("userData"), "Programs", "Ollama", "ollama.exe")
+    : "ollama";
+
+  try {
+    ollamaProcess = spawn(executable, ["serve"], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    let startupError = null;
+    ollamaProcess.once("error", (error) => {
+      startupError = error;
+    });
+    ollamaProcess.unref();
+
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (startupError) throw startupError;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (await isOllamaAvailable()) return true;
+    }
+    return false;
+  } catch (error) {
+    console.error(`Could not start local Ollama: ${error.message}`);
+    return false;
+  }
+};
+
+const setupAutoUpdates = () => {
+  if (!app.isPackaged) return;
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowDowngrade = false;
+
+  autoUpdater.on("checking-for-update", () => {
+    sendUpdateEvent("checking");
+  });
+  autoUpdater.on("update-available", (info) => {
+    sendUpdateEvent("available", { version: info.version });
+  });
+  autoUpdater.on("update-not-available", (info) => {
+    sendUpdateEvent("not-available", { version: info.version });
+  });
+  autoUpdater.on("download-progress", (progress) => {
+    sendUpdateEvent("progress", {
+      percent: progress.percent,
+      transferred: progress.transferred,
+      total: progress.total,
+    });
+  });
+  autoUpdater.on("update-downloaded", (info) => {
+    sendUpdateEvent("downloaded", { version: info.version });
+    dialog.showMessageBox(mainWindow, {
+      type: "info",
+      title: "Skyline Code update",
+      message: `Version ${info.version} is ready to install.`,
+      detail: "Skyline Code will install the update and restart.",
+      buttons: ["Restart now", "Later"],
+      defaultId: 0,
+      cancelId: 1,
+    }).then((result) => {
+      if (result.response === 0) autoUpdater.quitAndInstall();
+    }).catch(() => {});
+  });
+  autoUpdater.on("error", (error) => {
+    sendUpdateEvent("error", { message: error.message });
+  });
+
+  autoUpdater.checkForUpdatesAndNotify().catch((error) => {
+    sendUpdateEvent("error", { message: error.message });
+  });
+};
+
+ipcMain.handle("app:check-for-update", async (event) => {
+  if (event.sender !== mainWindow?.webContents) throw new Error("Invalid update request.");
+  if (!app.isPackaged) return { supported: false };
+  await autoUpdater.checkForUpdates();
+  return { supported: true };
+});
+
+app.whenReady().then(async () => {
+  await startOllamaAutomatically();
   createWindow();
+  setupAutoUpdates();
   startTrustedExtensions().catch((error) => {
     mainWindow?.webContents.send("extensions:runtime-event", {
       type: "activation-error",

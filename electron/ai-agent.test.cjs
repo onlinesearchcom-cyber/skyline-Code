@@ -4,6 +4,7 @@ const {
   getOllamaModels,
   normalizeAgentMessages,
   parseAgentToolCall,
+  resolveAgentProposal,
 } = require("./ai-agent.cjs");
 
 test("only installed local Ollama models with tool support are offered", () => {
@@ -61,4 +62,25 @@ test("agent tool arguments are checked before workspace access", () => {
   assert.throws(() => parseAgentToolCall({
     function: { name: "propose_file_edit", arguments: { path: "src/App.jsx", content: "x".repeat(300000) } },
   }), /invalid tool arguments/);
+});
+
+test("proposal conflicts return tool feedback so the agent can recover", async () => {
+  const result = await resolveAgentProposal(async () => {
+    throw new Error("That workspace path already exists. Use an edit proposal instead.");
+  });
+
+  assert.deepEqual(result, {
+    pendingEdit: null,
+    toolResult: { error: "That workspace path already exists. Use an edit proposal instead." },
+  });
+});
+
+test("valid proposals wait for user approval", async () => {
+  const proposal = { path: "src\\new-file.js", content: "export {};" };
+  const result = await resolveAgentProposal(async () => proposal);
+
+  assert.deepEqual(result, {
+    pendingEdit: proposal,
+    toolResult: { status: "waiting for user approval" },
+  });
 });

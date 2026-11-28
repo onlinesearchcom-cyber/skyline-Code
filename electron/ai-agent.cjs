@@ -158,9 +158,24 @@ const parseAgentToolCall = (call) => {
   throw new Error("The agent returned invalid tool arguments.");
 };
 
+const resolveAgentProposal = async (createProposal) => {
+  try {
+    return {
+      pendingEdit: await createProposal(),
+      toolResult: { status: "waiting for user approval" },
+    };
+  } catch (error) {
+    return {
+      pendingEdit: null,
+      toolResult: { error: error.message },
+    };
+  }
+};
+
 module.exports = {
   agentTools,
   getOllamaModels,
   normalizeAgentMessages,
   parseAgentToolCall,
+  resolveAgentProposal,
 };

@@ -1,6 +1,12 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("skyline", {
+  checkForUpdate: () => ipcRenderer.invoke("app:check-for-update"),
+  onUpdateEvent: (callback) => {
+    const listener = (_event, update) => callback(update);
+    ipcRenderer.on("app:update-event", listener);
+    return () => ipcRenderer.removeListener("app:update-event", listener);
+  },
   openWorkspace: () => ipcRenderer.invoke("workspace:open"),
   refreshWorkspace: () => ipcRenderer.invoke("workspace:refresh"),
   recentWorkspaces: () => ipcRenderer.invoke("workspace:recent"),
@@ -41,6 +47,17 @@ contextBridge.exposeInMainWorld("skyline", {
   gitUnstage: (filePath) => ipcRenderer.invoke("git:unstage", filePath),
   gitCommit: (message) => ipcRenderer.invoke("git:commit", message),
   gitDiff: (filePath, staged) => ipcRenderer.invoke("git:diff", filePath, staged),
+  gitBranches: () => ipcRenderer.invoke("git:branches"),
+  gitCreateBranch: (name) => ipcRenderer.invoke("git:branch-create", name),
+  gitCheckoutBranch: (name) => ipcRenderer.invoke("git:branch-checkout", name),
+  gitHistory: (skip) => ipcRenderer.invoke("git:history", skip),
+  gitShowCommit: (hash) => ipcRenderer.invoke("git:show-commit", hash),
+  gitRevertCommit: (hash) => ipcRenderer.invoke("git:revert-commit", hash),
+  gitHunks: (filePath, staged) => ipcRenderer.invoke("git:hunks", filePath, staged),
+  gitApplyHunk: (filePath, staged, index, signature, action) =>
+    ipcRenderer.invoke("git:apply-hunk", filePath, staged, index, signature, action),
+  gitDiscardFile: (filePath) => ipcRenderer.invoke("git:discard-file", filePath),
+  gitResolveConflict: (filePath, strategy) => ipcRenderer.invoke("git:resolve-conflict", filePath, strategy),
   runFile: (filePath) => ipcRenderer.invoke("file:run", filePath),
   stopRun: () => ipcRenderer.send("file:run-stop"),
   onRunOutput: (callback) => {

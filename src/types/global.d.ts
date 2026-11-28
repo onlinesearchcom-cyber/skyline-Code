@@ -27,8 +27,38 @@ interface SkylineFile {
 
 interface SkylineGitFile {
   path: string;
+  originalPath?: string;
   state: string;
   staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  conflicted: boolean;
+}
+
+interface SkylineGitState {
+  branch: string;
+  files: SkylineGitFile[];
+}
+
+interface SkylineGitBranch {
+  name: string;
+  current: boolean;
+  upstream: string;
+}
+
+interface SkylineGitCommit {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
+interface SkylineGitHunk {
+  index: number;
+  header: string;
+  text: string;
+  signature: string;
 }
 
 interface SkylineExtension {
@@ -54,6 +84,15 @@ interface SkylineExtensionCommand {
 }
 
 interface SkylineBridge {
+  checkForUpdate(): Promise<{ supported: boolean }>;
+  onUpdateEvent(callback: (update: {
+    type: "checking" | "available" | "not-available" | "progress" | "downloaded" | "error";
+    version?: string;
+    percent?: number;
+    transferred?: number;
+    total?: number;
+    message?: string;
+  }) => void): () => void;
   openWorkspace(): Promise<SkylineWorkspace | null>;
   refreshWorkspace(): Promise<{ tree: WorkspaceTreeNode[] }>;
   recentWorkspaces(): Promise<string[]>;
@@ -90,11 +129,27 @@ interface SkylineBridge {
   saveFile(path: string, content: string, expectedVersion: string): Promise<Pick<SkylineFile, "modifiedAt" | "version">>;
   createEntry(path: string, type: "file" | "directory"): Promise<{ tree: WorkspaceTreeNode[] }>;
   searchWorkspace(query: string): Promise<Array<{ path: string; line: number; preview: string }>>;
-  gitStatus(): Promise<{ branch: string; files: SkylineGitFile[] }>;
-  gitStage(path: string): Promise<{ branch: string; files: SkylineGitFile[] }>;
-  gitUnstage(path: string): Promise<{ branch: string; files: SkylineGitFile[] }>;
-  gitCommit(message: string): Promise<{ branch: string; files: SkylineGitFile[] }>;
+  gitStatus(): Promise<SkylineGitState>;
+  gitStage(path: string): Promise<SkylineGitState>;
+  gitUnstage(path: string): Promise<SkylineGitState>;
+  gitCommit(message: string): Promise<SkylineGitState>;
   gitDiff(path: string, staged: boolean): Promise<string>;
+  gitBranches(): Promise<SkylineGitBranch[]>;
+  gitCreateBranch(name: string): Promise<{ status: SkylineGitState; branches: SkylineGitBranch[] }>;
+  gitCheckoutBranch(name: string): Promise<{ status: SkylineGitState; branches: SkylineGitBranch[] }>;
+  gitHistory(skip?: number): Promise<SkylineGitCommit[]>;
+  gitShowCommit(hash: string): Promise<string>;
+  gitRevertCommit(hash: string): Promise<SkylineGitState>;
+  gitHunks(path: string, staged: boolean): Promise<{ diff: string; hunks: SkylineGitHunk[] }>;
+  gitApplyHunk(
+    path: string,
+    staged: boolean,
+    index: number,
+    signature: string,
+    action: "stage" | "unstage" | "discard",
+  ): Promise<SkylineGitState>;
+  gitDiscardFile(path: string): Promise<SkylineGitState>;
+  gitResolveConflict(path: string, strategy: "ours" | "theirs" | "mark"): Promise<SkylineGitState>;
   runFile(path: string): Promise<{ running: boolean }>;
   stopRun(): void;
   onRunOutput(callback: (output: string) => void): () => void;

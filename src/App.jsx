@@ -15,9 +15,13 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
+  GitMerge,
+  History,
   Keyboard,
   Play,
+  Plus,
   Puzzle,
+  RotateCcw,
   Search,
   Settings,
   Sparkles,
@@ -186,7 +190,7 @@ function TreeNode({ node, depth = 0, onOpen, onCreate, activePath }) {
   );
 }
 
-export default function App() {
+export default function App({ initialView = "agent" } = {}) {
   const [workspace, setWorkspace] = useState(null);
   const [recentWorkspaces, setRecentWorkspaces] = useState([]);
   const [workspaceEditorSettings, setWorkspaceEditorSettings] = useState(null);
@@ -195,7 +199,7 @@ export default function App() {
   const [settingsScope, setSettingsScope] = useState("user");
   const [tabs, setTabs] = useState([]);
   const [activePath, setActivePath] = useState(null);
-  const [activeView, setActiveView] = useState("explorer");
+  const [activeView, setActiveView] = useState(initialView);
   const [bottomPanel, setBottomPanel] = useState("terminal");
   const [panelVisible, setPanelVisible] = useState(true);
   const [searchText, setSearchText] = useState("");
@@ -215,6 +219,8 @@ export default function App() {
   const [agentModelsLoading, setAgentModelsLoading] = useState(false);
   const [agentMessages, setAgentMessages] = useState([]);
   const [agentTranscript, setAgentTranscript] = useState([]);
+  const [agentSessions, setAgentSessions] = useState([]);
+  const [activeAgentSessionId, setActiveAgentSessionId] = useState("");
   const [agentInput, setAgentInput] = useState("");
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentError, setAgentError] = useState("");
@@ -224,6 +230,13 @@ export default function App() {
   const [gitError, setGitError] = useState("");
   const [commitMessage, setCommitMessage] = useState("");
   const [diffOutput, setDiffOutput] = useState("");
+  const [gitSection, setGitSection] = useState("changes");
+  const [gitBranches, setGitBranches] = useState([]);
+  const [branchName, setBranchName] = useState("");
+  const [gitHistory, setGitHistory] = useState([]);
+  const [gitHistoryHasMore, setGitHistoryHasMore] = useState(false);
+  const [gitHistoryLoading, setGitHistoryLoading] = useState(false);
+  const [gitDiffTarget, setGitDiffTarget] = useState(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [revealLine, setRevealLine] = useState(1);
@@ -438,15 +451,62 @@ export default function App() {
   }, [activeView]);
 
   useEffect(() => {
+    setAgentError("");
+    setAgentInput("");
+    setAgentSessions([]);
+    setActiveAgentSessionId("");
     setAgentMessages([]);
     setAgentTranscript([]);
     setPendingAgentEdit(null);
-    setAgentError("");
+    if (!workspaceRoot) return;
+
+    try {
+      const stored = window.localStorage.getItem(`skyline.agentSessions:${workspaceRoot}`);
+      const sessions = stored ? JSON.parse(stored) : [];
+      if (!Array.isArray(sessions) || !sessions.length) return;
+      setAgentSessions(sessions);
+      const latest = sessions[0];
+      setActiveAgentSessionId(latest.id);
+      setAgentMessages(Array.isArray(latest.messages) ? latest.messages : []);
+      setAgentTranscript(Array.isArray(latest.transcript) ? latest.transcript : []);
+      setPendingAgentEdit(latest.pendingEdit || null);
+    } catch {
+      setAgentError("Could not restore saved agent chat sessions.");
+    }
   }, [workspaceRoot]);
 
   useEffect(() => {
     agentConversationEnd.current?.scrollIntoView?.({ block: "end" });
   }, [agentTranscript, pendingAgentEdit]);
+
+  useEffect(() => {
+    if (!workspaceRoot || !activeAgentSessionId) return;
+    const firstPrompt = agentTranscript.find((message) => message.role === "user")?.content?.trim();
+    const title = firstPrompt
+      ? firstPrompt.length > 34 ? `${firstPrompt.slice(0, 34)}...` : firstPrompt
+      : "New chat";
+    const nextSessions = agentSessions.map((session) =>
+      session.id === activeAgentSessionId
+        ? {
+            ...session,
+            title,
+            transcript: agentTranscript,
+            messages: agentMessages,
+            pendingEdit: pendingAgentEdit,
+          }
+        : session,
+    );
+    if (JSON.stringify(nextSessions) === JSON.stringify(agentSessions)) return;
+    setAgentSessions(nextSessions);
+    try {
+      window.localStorage.setItem(
+        `skyline.agentSessions:${workspaceRoot}`,
+        JSON.stringify(nextSessions),
+      );
+    } catch {
+      setAgentError("Could not save this agent chat session.");
+    }
+  }, [workspaceRoot, activeAgentSessionId, agentTranscript, agentMessages, pendingAgentEdit, agentSessions]);
 
   useEffect(() => {
     try {
@@ -902,6 +962,30 @@ export default function App() {
     }
   };
 
+  const refreshBranches = async () => {
+    try {
+      setGitBranches(await window.skyline.gitBranches());
+      setGitError("");
+    } catch (error) {
+      setGitError(error.message);
+    }
+  };
+
+  const refreshGitHistory = async (append = false) => {
+    if (gitHistoryLoading) return;
+    setGitHistoryLoading(true);
+    try {
+      const page = await window.skyline.gitHistory(append ? gitHistory.length : 0);
+      setGitHistory((current) => append ? [...current, ...page] : page);
+      setGitHistoryHasMore(page.length === 50);
+      setGitError("");
+    } catch (error) {
+      setGitError(error.message);
+    } finally {
+      setGitHistoryLoading(false);
+    }
+  };
+
   const updateProblems = (filePath, markers) => {
     setProblems((current) => [
       ...current.filter((problem) => problem.path !== filePath),
@@ -992,12 +1076,133 @@ export default function App() {
     }
   };
 
-  const showFileDiff = async (file) => {
+  const showFileDiff = async (filePath, staged = false) => {
     try {
-      const result = await window.skyline.gitDiff(file.path, file.staged);
-      setDiffOutput(result || "No diff available for this file.");
+      const result = await window.skyline.gitHunks(filePath, staged);
+      setGitDiffTarget({ path: filePath, staged, hunks: result.hunks });
+      setDiffOutput(result.diff);
       setBottomPanel("output");
       setPanelVisible(true);
+    } catch (error) {
+      setGitError(error.message);
+    }
+  };
+
+  const applyGitHunk = async (hunk, action) => {
+    if (!gitDiffTarget) return;
+    if (action === "discard" && !window.confirm(
+      `Discard this hunk from ${gitDiffTarget.path}?`,
+    )) return;
+    try {
+      const state = await window.skyline.gitApplyHunk(
+        gitDiffTarget.path,
+        gitDiffTarget.staged,
+        hunk.index,
+        hunk.signature,
+        action,
+      );
+      setGitState(state);
+      const refreshed = await window.skyline.gitHunks(gitDiffTarget.path, gitDiffTarget.staged);
+      setGitDiffTarget({ ...gitDiffTarget, hunks: refreshed.hunks });
+      setDiffOutput(refreshed.diff);
+      setGitError("");
+    } catch (error) {
+      setGitError(error.message);
+    }
+  };
+
+  const discardGitFile = async (file) => {
+    const confirmed = window.confirm(
+      `Discard all staged and unstaged changes to ${file.path}? Untracked files will be deleted.`,
+    );
+    if (!confirmed) return;
+    try {
+      setGitState(await window.skyline.gitDiscardFile(file.path));
+      setGitError("");
+      setNotice(`Discarded Git changes to ${file.path}`);
+    } catch (error) {
+      setGitError(error.message);
+    }
+  };
+
+  const createGitBranch = async (event) => {
+    event.preventDefault();
+    try {
+      const result = await window.skyline.gitCreateBranch(branchName);
+      setGitState(result.status);
+      setGitBranches(result.branches);
+      setBranchName("");
+      setGitError("");
+      setNotice(`Created and switched to ${result.status.branch}`);
+    } catch (error) {
+      setGitError(error.message);
+    }
+  };
+
+  const checkoutGitBranch = async (name) => {
+    if (!window.confirm(
+      `Switch to ${name}? Local changes will be kept when Git can safely carry them over.`,
+    )) return;
+    try {
+      const result = await window.skyline.gitCheckoutBranch(name);
+      setGitState(result.status);
+      setGitBranches(result.branches);
+      setGitError("");
+      setNotice(`Switched to ${name}`);
+    } catch (error) {
+      setGitError(error.message);
+    }
+  };
+
+  const showGitCommit = async (commit) => {
+    try {
+      setDiffOutput(await window.skyline.gitShowCommit(commit.hash));
+      setGitDiffTarget(null);
+      setBottomPanel("output");
+      setPanelVisible(true);
+      setGitError("");
+    } catch (error) {
+      setGitError(error.message);
+    }
+  };
+
+  const revertGitCommit = async (commit) => {
+    if (!window.confirm(
+      `Create a new commit that reverts ${commit.shortHash} (${commit.subject})?`,
+    )) return;
+    try {
+      setGitState(await window.skyline.gitRevertCommit(commit.hash));
+      const history = await window.skyline.gitHistory(0);
+      setGitHistory(history);
+      setGitHistoryHasMore(history.length === 50);
+      setGitError("");
+      setNotice(`Reverted ${commit.shortHash}`);
+    } catch (error) {
+      setGitError(error.message);
+    }
+  };
+
+  const resolveGitConflict = async (file, strategy) => {
+    if (strategy !== "mark" && !window.confirm(
+      `Replace ${file.path} with the ${strategy} version? This overwrites its current contents.`,
+    )) return;
+    if (strategy === "mark") {
+      const openTab = tabsRef.current.find((tab) => tab.path === file.path && tab.dirty);
+      if (openTab) {
+        try {
+          await persistTab(openTab);
+        } catch (error) {
+          setGitError(`Could not save conflict resolution: ${error.message}`);
+          return;
+        }
+      }
+    }
+    try {
+      setGitState(await window.skyline.gitResolveConflict(file.path, strategy));
+      setGitError("");
+      setNotice(strategy === "mark"
+        ? `Marked ${file.path} as resolved`
+        : `Used ${strategy} version for ${file.path}`);
     } catch (error) {
       setGitError(error.message);
     }
@@ -1086,6 +1291,20 @@ export default function App() {
     if (!agentModel) {
       setAgentError("No tool-capable local Ollama model is available.");
       return;
+    }
+
+    let sessionId = activeAgentSessionId;
+    if (!sessionId) {
+      sessionId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      setActiveAgentSessionId(sessionId);
+      setAgentSessions((current) => [{
+        id: sessionId,
+        title: prompt.length > 34 ? `${prompt.slice(0, 34)}...` : prompt,
+        transcript: [],
+        messages: [],
+        pendingEdit: null,
+        createdAt: Date.now(),
+      }, ...current]);
     }
 
     const messages = agentMessages.length
@@ -1198,9 +1417,20 @@ export default function App() {
 
   const startNewAgentChat = () => {
     if (agentBusy) return;
+    setActiveAgentSessionId("");
     setAgentMessages([]);
     setAgentTranscript([]);
     setPendingAgentEdit(null);
+    setAgentInput("");
+    setAgentError("");
+  };
+
+  const openAgentSession = (session) => {
+    if (agentBusy) return;
+    setActiveAgentSessionId(session.id);
+    setAgentMessages(Array.isArray(session.messages) ? session.messages : []);
+    setAgentTranscript(Array.isArray(session.transcript) ? session.transcript : []);
+    setPendingAgentEdit(session.pendingEdit || null);
     setAgentInput("");
     setAgentError("");
   };
@@ -1456,6 +1686,21 @@ export default function App() {
             </div>
           ) : activeView === "agent" ? (
             <section className="sidebar-content agent-sidebar">
+              {agentSessions.length > 0 && (
+                <div className="agent-sessions" aria-label="Agent chat sessions">
+                  {agentSessions.map((session) => (
+                    <button
+                      type="button"
+                      key={session.id}
+                      className={`agent-session ${session.id === activeAgentSessionId ? "active" : ""}`}
+                      onClick={() => openAgentSession(session)}
+                      disabled={agentBusy}
+                    >
+                      {session.title || "New chat"}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="agent-toolbar">
                 <select
                   aria-label="Local AI model"
@@ -1602,24 +1847,84 @@ export default function App() {
                 <p className="subtle-copy">{gitState?.branch ?? "Source control"}</p>
                 <button className="icon-button" title="Refresh Git status" onClick={refreshGit} disabled={!workspace}><Activity size={14} /></button>
               </div>
+              <div className="git-sections" role="tablist" aria-label="Source control views">
+                <button role="tab" aria-selected={gitSection === "changes"} onClick={() => setGitSection("changes")}>Changes</button>
+                <button role="tab" aria-selected={gitSection === "branches"} onClick={() => { setGitSection("branches"); refreshBranches(); }}><GitBranch size={12} /> Branches</button>
+                <button role="tab" aria-selected={gitSection === "history"} onClick={() => { setGitSection("history"); refreshGitHistory(); }}><History size={12} /> History</button>
+              </div>
               {gitError ? <p className="error-note">{gitError}</p> : null}
-              {gitState && (
+              {gitState && gitSection === "changes" && (
                 <>
                   <form className="commit-form" onSubmit={commitChanges}>
                     <input value={commitMessage} onChange={(event) => setCommitMessage(event.target.value)} placeholder="Commit message" aria-label="Commit message" />
                     <button className="primary-button" disabled={!commitMessage.trim() || !gitState.files.some((file) => file.staged)}>Commit</button>
                   </form>
+                  {gitState.files.filter((file) => file.conflicted).map((file) => (
+                    <article className="git-conflict-card" key={`conflict-${file.path}`}>
+                      <strong><GitMerge size={13} /> Conflict: {file.path}</strong>
+                      <p>Edit and save the file before marking a manual resolution.</p>
+                      <div className="git-actions">
+                        <button className="text-button" onClick={() => openFile({ name: shortName(file.path), path: file.path, type: "file" })}>Open in editor</button>
+                        <button className="text-button" onClick={() => resolveGitConflict(file, "ours")}>Use ours</button>
+                        <button className="text-button" onClick={() => resolveGitConflict(file, "theirs")}>Use theirs</button>
+                        <button className="text-button" onClick={() => resolveGitConflict(file, "mark")}>Mark resolved</button>
+                      </div>
+                    </article>
+                  ))}
                   {gitState.files.length === 0 ? <p className="empty-note">Working tree clean.</p> : gitState.files.map((file) => (
                     <div className="git-file-row" key={file.path}>
-                      <button className="git-file-name" onClick={() => showFileDiff(file)} title="Show diff">
+                      <button className="git-file-name" onClick={() => showFileDiff(file.path)} title="Show working tree diff">
                         <span className="git-state">{file.state}</span>{file.path}
                       </button>
-                      <button className="icon-button" onClick={() => stageFile(file)} title={file.staged ? "Unstage" : "Stage"}>
-                        {file.staged ? <X size={13} /> : <FilePlus2 size={13} />}
-                      </button>
+                      {file.unstaged && <button className="icon-button" onClick={() => stageFile({ ...file, staged: false })} title="Stage file"><FilePlus2 size={13} /></button>}
+                      {file.staged && <button className="icon-button" onClick={() => stageFile({ ...file, staged: true })} title="Unstage file"><X size={13} /></button>}
+                      {file.staged && <button className="icon-button" onClick={() => showFileDiff(file.path, true)} title="Show staged diff"><History size={13} /></button>}
+                      <button className="icon-button" onClick={() => discardGitFile(file)} title="Discard all file changes"><RotateCcw size={13} /></button>
                     </div>
                   ))}
                 </>
+              )}
+              {gitState && gitSection === "branches" && (
+                <>
+                  <form className="branch-form" onSubmit={createGitBranch}>
+                    <input
+                      value={branchName}
+                      onChange={(event) => setBranchName(event.target.value)}
+                      placeholder="New branch name"
+                      aria-label="New branch name"
+                      maxLength={200}
+                    />
+                    <button className="icon-button" type="submit" title="Create and switch to branch" disabled={!branchName.trim()}><Plus size={15} /></button>
+                  </form>
+                  {gitBranches.map((branch) => (
+                    <div className="git-branch-row" key={branch.name}>
+                      <span className="git-branch-name">{branch.current ? <GitBranch size={12} /> : null}{branch.name}</span>
+                      {branch.upstream && <span className="git-branch-upstream">{branch.upstream}</span>}
+                      {!branch.current && <button className="text-button" onClick={() => checkoutGitBranch(branch.name)}>Checkout</button>}
+                    </div>
+                  ))}
+                  {!gitBranches.length && <p className="empty-note">No local branches found.</p>}
+                </>
+              )}
+              {gitState && gitSection === "history" && (
+                <div className="git-history-list">
+                  {gitHistory.map((commit) => (
+                    <article className="git-commit-row" key={commit.hash}>
+                      <button className="git-commit-summary" onClick={() => showGitCommit(commit)} title="Show commit diff">
+                        <strong>{commit.subject}</strong>
+                        <span>{commit.shortHash} · {commit.author}</span>
+                        <time>{commit.date}</time>
+                      </button>
+                      <button className="text-button" onClick={() => revertGitCommit(commit)} title={`Revert ${commit.shortHash}`}>Revert</button>
+                    </article>
+                  ))}
+                  {gitHistoryHasMore && (
+                    <button className="text-button" disabled={gitHistoryLoading} onClick={() => refreshGitHistory(true)}>
+                      {gitHistoryLoading ? "Loading..." : "Load more commits"}
+                    </button>
+                  )}
+                  {!gitHistory.length && <p className="empty-note">No commits found.</p>}
+                </div>
               )}
               {workspace && !gitState && !gitError && <p className="empty-note">Loading Git status...</p>}
               {!workspace && <p className="empty-note">Open a Git repository to view changes.</p>}
@@ -1741,7 +2046,35 @@ export default function App() {
                 <div className={`terminal-container ${bottomPanel === "terminal" ? "" : "panel-hidden"}`}>
                   <TerminalPane workspace={workspace} onError={setNotice} />
                 </div>
-                {bottomPanel === "output" && <pre className="diff-output">{diffOutput || "No output."}</pre>}
+                {bottomPanel === "output" && (gitDiffTarget ? (
+                  <div className="git-diff-panel">
+                    <div className="git-diff-toolbar">
+                      <strong>{gitDiffTarget.path}</strong>
+                      <button className={!gitDiffTarget.staged ? "selected" : ""} onClick={() => showFileDiff(gitDiffTarget.path, false)}>Working tree</button>
+                      <button className={gitDiffTarget.staged ? "selected" : ""} onClick={() => showFileDiff(gitDiffTarget.path, true)}>Staged</button>
+                    </div>
+                    <div className="git-hunks">
+                      {gitDiffTarget.hunks.length
+                        ? gitDiffTarget.hunks.map((hunk) => (
+                          <article className="git-hunk" key={hunk.signature}>
+                            <div className="git-hunk-heading">
+                              <code>{hunk.header}</code>
+                              <div className="git-actions">
+                                {gitDiffTarget.staged
+                                  ? <button className="text-button" onClick={() => applyGitHunk(hunk, "unstage")}>Unstage hunk</button>
+                                  : <>
+                                    <button className="text-button" onClick={() => applyGitHunk(hunk, "stage")}>Stage hunk</button>
+                                    <button className="text-button" onClick={() => applyGitHunk(hunk, "discard")}>Discard hunk</button>
+                                  </>}
+                              </div>
+                            </div>
+                            <pre>{hunk.text}</pre>
+                          </article>
+                        ))
+                        : <pre className="diff-output">{diffOutput || "No diff available for this file."}</pre>}
+                    </div>
+                  </div>
+                ) : <pre className="diff-output">{diffOutput || "No output."}</pre>)}
                 {bottomPanel === "run" && (
                   <div className="run-panel">
                     <div className="run-panel-toolbar">
